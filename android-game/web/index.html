@@ -3,119 +3,110 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
-<title>Red Alert Basic — 2D</title>
+<title>Red Alert Basic — 3D</title>
 <style>
   html, body {
     margin: 0; padding: 0; height: 100%;
-    background: #12141c; overflow: hidden;
+    background: #0e1016; overflow: hidden;
     font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     -webkit-user-select: none; user-select: none;
     -webkit-tap-highlight-color: transparent;
   }
-  #game { display: block; width: 100vw; height: 100vh; touch-action: none; }
+  #gl { display: block; width: 100vw; height: 100vh; touch-action: none; }
+  #hud { position: fixed; inset: 0; pointer-events: none; color: #fff; }
+  #topbar {
+    position: absolute; top: 2%; left: 0; right: 0;
+    display: flex; justify-content: space-between; padding: 0 3%;
+    font-size: min(5vw, 26px); font-weight: 600;
+    text-shadow: 0 2px 6px rgba(0,0,0,.6);
+  }
+  #enemyhp { color: #ffbeb4; }
+  #bar {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 22%;
+    display: flex; gap: 1.2%; padding: 1.2%; box-sizing: border-box;
+    background: #12141c; pointer-events: auto;
+  }
+  .btn {
+    flex: 1; border: 3px solid #78b4ff; border-radius: 14px; background: #2c3c5c;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    color: #fff; cursor: pointer; text-align: center;
+  }
+  .btn.dis { border-color: #5a5a64; background: #2e2e36; color: #96969f; cursor: default; }
+  .btn .n { font-size: min(4.6vw, 22px); font-weight: 700; }
+  .btn .c { font-size: min(3.2vw, 15px); color: #ffd778; margin-top: 3px; }
+  .btn.dis .c { color: #c9b06a; }
+  .btn .s { font-size: min(3vw, 14px); color: #b4dcff; margin-top: 3px; }
+  #over {
+    position: absolute; left: 0; right: 0; top: 0; bottom: 22%;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    background: rgba(0,0,0,.72); pointer-events: auto; cursor: pointer;
+  }
+  #over.hidden { display: none; }
+  #overtitle { font-size: min(16vw, 92px); font-weight: 800; }
+  #oversub { font-size: min(6vw, 30px); margin-top: 10px; }
 </style>
 </head>
 <body>
-<canvas id="game"></canvas>
+<canvas id="gl"></canvas>
+<div id="hud">
+  <div id="topbar"><span id="credits">Credits: 100</span><span id="enemyhp">Enemy base: 500</span></div>
+  <div id="bar"></div>
+  <div id="over" class="hidden"><div id="overtitle"></div><div id="oversub">Tap to play again</div></div>
+</div>
 <script>
-// ---------------------------------------------------------------------------
-// Red Alert Basic — TOP-DOWN 2D battle.
-// Units maneuver freely on a 2D field, seek the nearest enemy, and fight.
-// Power = attack, Armor = damage reduction. Damage = max(1, power - armor).
-// Tap the field to set a rally point for the units you deploy next.
-// ---------------------------------------------------------------------------
+// ===========================================================================
+// Red Alert Basic — 3D (raw WebGL, no libraries).
+// A top-down-ish 3D battlefield. Deploy soldiers/vehicles; each has power
+// points (attack) and armor (damage reduction). Damage = max(1, power-armor).
+// Tap the ground to set a rally point for units you deploy next.
+// ===========================================================================
 
+// ---- army roster -----------------------------------------------------------
 const UNITS = [
-  { name: "Rifle",  cost: 50,  power: 8,  armor: 2,  maxHp: 40,  speed: 70, range: 55,  cd: 0.6, vehicle: false },
-  { name: "Rocket", cost: 80,  power: 16, armor: 3,  maxHp: 35,  speed: 58, range: 130, cd: 1.0, vehicle: false },
-  { name: "L.Tank", cost: 150, power: 26, armor: 10, maxHp: 120, speed: 52, range: 105, cd: 1.1, vehicle: true  },
-  { name: "H.Tank", cost: 300, power: 46, armor: 20, maxHp: 250, speed: 38, range: 130, cd: 1.4, vehicle: true  },
+  { name: "Rifle",  cost: 50,  power: 8,  armor: 2,  maxHp: 40,  speed: 9.0, range: 7,  cd: 0.6, vehicle: false, col: [0.36,0.62,0.98] },
+  { name: "Rocket", cost: 80,  power: 16, armor: 3,  maxHp: 35,  speed: 7.5, range: 16, cd: 1.0, vehicle: false, col: [0.30,0.72,0.95] },
+  { name: "L.Tank", cost: 150, power: 26, armor: 10, maxHp: 120, speed: 6.6, range: 13, cd: 1.1, vehicle: true,  col: [0.32,0.55,0.90] },
+  { name: "H.Tank", cost: 300, power: 46, armor: 20, maxHp: 250, speed: 4.8, range: 16, cd: 1.4, vehicle: true,  col: [0.28,0.46,0.82] },
 ];
-
 const SIDE = { PLAYER: 0, ENEMY: 1 };
 
-const canvas = document.getElementById("game");
-const ctx = canvas.getContext("2d");
-
-let W = 0, H = 0, dpr = 1;
-let fieldTop = 0, fieldBottom = 0, barTop = 0;
-const baseMargin = 70;
-
-const baseHalf = 26;          // half-size of a base square
+// ---- world constants (in 3D units) -----------------------------------------
+const fieldHalfX = 44, fieldHalfZ = 22;
+const playerBaseX = -38, enemyBaseX = 38, baseZ = 0;
+const baseHalfX = 3, baseHalfZ = 5, baseHeight = 8;
 const baseMaxHp = 500, baseArmor = 5;
+
 let playerBaseHp, enemyBaseHp;
 let playerCredits, enemyCredits;
 const playerIncome = 26, enemyIncome = 22, maxCredits = 999;
 let enemySpawnTimer = 0;
-
 let units = [];
-let buttons = [];
 let gameOver = false, playerWon = false;
-
-// Where newly deployed player units are told to head first (defaults to enemy base).
 let rally = null;
 
-function baseCenterY() { return (fieldTop + fieldBottom) / 2; }
-function enemyBaseOf(side) {
-  return side === SIDE.PLAYER
-    ? { x: W - baseMargin, y: baseCenterY() }
-    : { x: baseMargin, y: baseCenterY() };
-}
+function enemyBaseXOf(side) { return side === SIDE.PLAYER ? enemyBaseX : playerBaseX; }
+function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 function reset() {
   units = [];
-  playerBaseHp = baseMaxHp;
-  enemyBaseHp = baseMaxHp;
-  playerCredits = 100;
-  enemyCredits = 0;
-  enemySpawnTimer = 0;
-  gameOver = false;
-  playerWon = false;
-  rally = null;
+  playerBaseHp = baseMaxHp; enemyBaseHp = baseMaxHp;
+  playerCredits = 100; enemyCredits = 0;
+  enemySpawnTimer = 0; gameOver = false; playerWon = false; rally = null;
 }
-
-function resize() {
-  dpr = window.devicePixelRatio || 1;
-  W = window.innerWidth;
-  H = window.innerHeight;
-  canvas.width = Math.floor(W * dpr);
-  canvas.height = Math.floor(H * dpr);
-  canvas.style.width = W + "px";
-  canvas.style.height = H + "px";
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  layout();
-}
-
-function layout() {
-  const barH = H * 0.24;
-  barTop = H - barH;
-  fieldTop = H * 0.02;
-  fieldBottom = barTop - 6;
-  buttons = [];
-  const n = UNITS.length;
-  const pad = W * 0.015;
-  const bw = (W - pad * (n + 1)) / n;
-  const bh = barH * 0.78;
-  const by = barTop + (barH - bh) / 2;
-  for (let i = 0; i < n; i++) {
-    buttons.push({ x: pad + i * (bw + pad), y: by, w: bw, h: bh });
-  }
-}
-
-function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 function spawnUnit(type, side) {
-  const bx = side === SIDE.PLAYER ? baseMargin + 34 : W - baseMargin - 34;
-  const y = clamp(baseCenterY() + (Math.random() - 0.5) * (fieldBottom - fieldTop) * 0.8, fieldTop + 12, fieldBottom - 12);
-  const goal = side === SIDE.PLAYER && rally ? { x: rally.x, y: rally.y } : null;
-  units.push({ type, side, x: bx, y, hp: type.maxHp, cooldown: 0, dirx: side === SIDE.PLAYER ? 1 : -1, diry: 0, goal });
+  const bx = side === SIDE.PLAYER ? playerBaseX + 6 : enemyBaseX - 6;
+  const z = clamp((Math.random() - 0.5) * fieldHalfZ * 1.6, -fieldHalfZ + 2, fieldHalfZ - 2);
+  const goal = side === SIDE.PLAYER && rally ? { x: rally.x, z: rally.z } : null;
+  units.push({ type, side, x: bx, z, hp: type.maxHp, cooldown: 0,
+               dirx: side === SIDE.PLAYER ? 1 : -1, dirz: 0, goal });
 }
 
 function nearestEnemyUnit(u) {
   let best = null, bestD2 = Infinity;
   for (const o of units) {
     if (o.side === u.side || o.hp <= 0) continue;
-    const dx = o.x - u.x, dy = o.y - u.y, d2 = dx * dx + dy * dy;
+    const dx = o.x - u.x, dz = o.z - u.z, d2 = dx * dx + dz * dz;
     if (d2 < bestD2) { bestD2 = d2; best = o; }
   }
   return best;
@@ -140,35 +131,28 @@ function update(dt) {
     }
   }
 
-  const sep = 26;
+  const sep = 3.4;
   for (const u of units) {
     if (u.hp <= 0) continue;
     u.cooldown -= dt;
 
-    // Pick a goal: nearest enemy unit, else this unit's rally point, else enemy base.
     const enemy = nearestEnemyUnit(u);
-    let tx, ty, targetUnit = null, targetBase = false;
-    if (enemy) {
-      tx = enemy.x; ty = enemy.y; targetUnit = enemy;
-    } else if (u.goal) {
-      tx = u.goal.x; ty = u.goal.y;
-    } else {
-      const b = enemyBaseOf(u.side); tx = b.x; ty = b.y; targetBase = true;
-    }
+    let tx, tz, targetUnit = null, targetBase = false;
+    if (enemy) { tx = enemy.x; tz = enemy.z; targetUnit = enemy; }
+    else if (u.goal) { tx = u.goal.x; tz = u.goal.z; }
+    else { tx = enemyBaseXOf(u.side); tz = baseZ; targetBase = true; }
 
-    // If we reached a plain rally point (no enemies), release it and head for the base.
     if (!enemy && u.goal) {
-      const gd = Math.hypot(u.goal.x - u.x, u.goal.y - u.y);
-      if (gd < 24) { u.goal = null; }
+      const gd = Math.hypot(u.goal.x - u.x, u.goal.z - u.z);
+      if (gd < 3) u.goal = null;
     }
 
-    const dx = tx - u.x, dy = ty - u.y;
-    const dist = Math.hypot(dx, dy) || 1;
+    const dx = tx - u.x, dz = tz - u.z;
+    const dist = Math.hypot(dx, dz) || 1;
+    const effectiveRange = targetBase ? u.type.range + baseHalfX : u.type.range;
 
-    // Attack range: against a unit use its position; against the base include its size.
-    const effectiveRange = targetBase ? u.type.range + baseHalf : u.type.range;
     if ((targetUnit || targetBase) && dist <= effectiveRange) {
-      u.dirx = dx / dist; u.diry = dy / dist;
+      u.dirx = dx / dist; u.dirz = dz / dist;
       if (u.cooldown <= 0) {
         if (targetUnit) {
           targetUnit.hp -= Math.max(1, u.type.power - targetUnit.type.armor);
@@ -178,22 +162,20 @@ function update(dt) {
         }
         u.cooldown = u.type.cd;
       }
-      continue; // hold position while firing
+      continue;
     }
 
-    // Steer toward the goal, plus a little separation from crowded allies.
-    let vx = dx / dist, vy = dy / dist;
-    let sx = 0, sy = 0;
+    let vx = dx / dist, vz = dz / dist, sx = 0, sz = 0;
     for (const o of units) {
       if (o === u || o.side !== u.side || o.hp <= 0) continue;
-      const ox = u.x - o.x, oy = u.y - o.y, d2 = ox * ox + oy * oy;
-      if (d2 > 0 && d2 < sep * sep) { const d = Math.sqrt(d2); sx += ox / d; sy += oy / d; }
+      const ox = u.x - o.x, oz = u.z - o.z, d2 = ox * ox + oz * oz;
+      if (d2 > 0 && d2 < sep * sep) { const d = Math.sqrt(d2); sx += ox / d; sz += oz / d; }
     }
-    vx += sx * 0.5; vy += sy * 0.5;
-    const vl = Math.hypot(vx, vy) || 1;
-    u.dirx = vx / vl; u.diry = vy / vl;
-    u.x = clamp(u.x + u.dirx * u.type.speed * dt, 8, W - 8);
-    u.y = clamp(u.y + u.diry * u.type.speed * dt, fieldTop + 10, fieldBottom - 10);
+    vx += sx * 0.5; vz += sz * 0.5;
+    const vl = Math.hypot(vx, vz) || 1;
+    u.dirx = vx / vl; u.dirz = vz / vl;
+    u.x = clamp(u.x + u.dirx * u.type.speed * dt, -fieldHalfX, fieldHalfX);
+    u.z = clamp(u.z + u.dirz * u.type.speed * dt, -fieldHalfZ, fieldHalfZ);
   }
 
   units = units.filter(u => u.hp > 0);
@@ -202,169 +184,279 @@ function update(dt) {
   else if (playerBaseHp <= 0) { playerBaseHp = 0; gameOver = true; playerWon = false; }
 }
 
-function bar(x, y, w, h, frac) {
-  const f = Math.max(0, Math.min(1, frac));
-  ctx.fillStyle = "#3c1414";
-  ctx.fillRect(x, y, w, h);
-  ctx.fillStyle = f > 0.4 ? "#46c85a" : "#dcaa28";
-  ctx.fillRect(x, y, w * f, h);
-}
+// ===========================================================================
+// Minimal WebGL renderer
+// ===========================================================================
+const canvas = document.getElementById("gl");
+const gl = canvas.getContext("webgl") || canvas.getContext("experimental-webgl");
 
-function drawBase(cx, cy, color, hp) {
-  ctx.fillStyle = "rgba(0,0,0,0.35)";
-  ctx.fillRect(cx - baseHalf, cy - baseHalf + 3, baseHalf * 2, baseHalf * 2);
-  ctx.fillStyle = color;
-  ctx.fillRect(cx - baseHalf, cy - baseHalf, baseHalf * 2, baseHalf * 2);
-  ctx.strokeStyle = "rgba(255,255,255,0.35)";
-  ctx.lineWidth = 2;
-  ctx.strokeRect(cx - baseHalf, cy - baseHalf, baseHalf * 2, baseHalf * 2);
-  bar(cx - baseHalf, cy - baseHalf - 14, baseHalf * 2, 8, hp / baseMaxHp);
-}
+const VSRC = `
+attribute vec3 aPos; attribute vec3 aNormal;
+uniform mat4 uMVP; uniform mat4 uModel;
+varying vec3 vN;
+void main(){ gl_Position = uMVP * vec4(aPos,1.0); vN = mat3(uModel) * aNormal; }`;
+const FSRC = `
+precision mediump float;
+varying vec3 vN; uniform vec3 uColor;
+void main(){
+  vec3 n = normalize(vN);
+  vec3 L = normalize(vec3(0.45,1.0,0.35));
+  float d = max(dot(n,L),0.0);
+  gl_FragColor = vec4(uColor*(0.42+0.58*d), 1.0);
+}`;
 
-function drawUnit(u) {
-  const r = u.type.vehicle ? 15 : 9;
-  // shadow
-  ctx.fillStyle = "rgba(0,0,0,0.30)";
-  ctx.beginPath(); ctx.ellipse(u.x, u.y + r * 0.7, r, r * 0.55, 0, 0, Math.PI * 2); ctx.fill();
-  // body
-  ctx.fillStyle = u.side === SIDE.PLAYER ? "#5a96f5" : "#eb5f50";
-  ctx.beginPath(); ctx.arc(u.x, u.y, r, 0, Math.PI * 2); ctx.fill();
-  if (u.type.vehicle) {
-    ctx.strokeStyle = "rgba(0,0,0,0.5)"; ctx.lineWidth = 2; ctx.stroke();
+function compile(type, src) {
+  const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, compile(gl.VERTEX_SHADER, VSRC));
+gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FSRC));
+gl.linkProgram(prog);
+gl.useProgram(prog);
+const aPos = gl.getAttribLocation(prog, "aPos");
+const aNormal = gl.getAttribLocation(prog, "aNormal");
+const uMVP = gl.getUniformLocation(prog, "uMVP");
+const uModel = gl.getUniformLocation(prog, "uModel");
+const uColor = gl.getUniformLocation(prog, "uColor");
+
+// unit cube (-0.5..0.5) with per-face normals
+function buildCube() {
+  const f = [
+    [[-.5,-.5,.5],[.5,-.5,.5],[.5,.5,.5],[-.5,.5,.5],[0,0,1]],   // +z
+    [[.5,-.5,-.5],[-.5,-.5,-.5],[-.5,.5,-.5],[.5,.5,-.5],[0,0,-1]], // -z
+    [[.5,-.5,.5],[.5,-.5,-.5],[.5,.5,-.5],[.5,.5,.5],[1,0,0]],    // +x
+    [[-.5,-.5,-.5],[-.5,-.5,.5],[-.5,.5,.5],[-.5,.5,-.5],[-1,0,0]], // -x
+    [[-.5,.5,.5],[.5,.5,.5],[.5,.5,-.5],[-.5,.5,-.5],[0,1,0]],    // +y
+    [[-.5,-.5,-.5],[.5,-.5,-.5],[.5,-.5,.5],[-.5,-.5,.5],[0,-1,0]], // -y
+  ];
+  const data = [];
+  for (const face of f) {
+    const n = face[4];
+    const idx = [0, 1, 2, 0, 2, 3];
+    for (const i of idx) { data.push(face[i][0], face[i][1], face[i][2], n[0], n[1], n[2]); }
   }
-  // barrel/facing
-  ctx.strokeStyle = "#20242c"; ctx.lineWidth = u.type.vehicle ? 4 : 3;
-  ctx.beginPath(); ctx.moveTo(u.x, u.y);
-  ctx.lineTo(u.x + u.dirx * (r + 6), u.y + u.diry * (r + 6)); ctx.stroke();
-  // hp
-  bar(u.x - r, u.y - r - 8, r * 2, 4, u.hp / u.type.maxHp);
+  return new Float32Array(data);
+}
+const cube = buildCube();
+const buf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+gl.bufferData(gl.ARRAY_BUFFER, cube, gl.STATIC_DRAW);
+gl.enableVertexAttribArray(aPos);
+gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 24, 0);
+gl.enableVertexAttribArray(aNormal);
+gl.vertexAttribPointer(aNormal, 3, gl.FLOAT, false, 24, 12);
+gl.enable(gl.DEPTH_TEST);
+gl.clearColor(0.055, 0.063, 0.086, 1);
+
+// ---- tiny mat4 lib (column-major) ------------------------------------------
+function mMul(a, b) {
+  const o = new Float32Array(16);
+  for (let c = 0; c < 4; c++) {
+    const b0 = b[c*4], b1 = b[c*4+1], b2 = b[c*4+2], b3 = b[c*4+3];
+    o[c*4]   = b0*a[0] + b1*a[4] + b2*a[8]  + b3*a[12];
+    o[c*4+1] = b0*a[1] + b1*a[5] + b2*a[9]  + b3*a[13];
+    o[c*4+2] = b0*a[2] + b1*a[6] + b2*a[10] + b3*a[14];
+    o[c*4+3] = b0*a[3] + b1*a[7] + b2*a[11] + b3*a[15];
+  }
+  return o;
+}
+function mPerspective(fovy, aspect, near, far) {
+  const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far), o = new Float32Array(16);
+  o[0] = f / aspect; o[5] = f; o[10] = (far + near) * nf; o[11] = -1; o[14] = 2 * far * near * nf;
+  return o;
+}
+function mLookAt(eye, ctr, up) {
+  let zx = eye[0]-ctr[0], zy = eye[1]-ctr[1], zz = eye[2]-ctr[2];
+  let zl = Math.hypot(zx,zy,zz); zx/=zl; zy/=zl; zz/=zl;
+  let xx = up[1]*zz - up[2]*zy, xy = up[2]*zx - up[0]*zz, xz = up[0]*zy - up[1]*zx;
+  let xl = Math.hypot(xx,xy,xz) || 1; xx/=xl; xy/=xl; xz/=xl;
+  const yx = zy*xz - zz*xy, yy = zz*xx - zx*xz, yz = zx*xy - zy*xx;
+  const o = new Float32Array(16);
+  o[0]=xx; o[1]=yx; o[2]=zx; o[3]=0;
+  o[4]=xy; o[5]=yy; o[6]=zy; o[7]=0;
+  o[8]=xz; o[9]=yz; o[10]=zz; o[11]=0;
+  o[12]=-(xx*eye[0]+xy*eye[1]+xz*eye[2]);
+  o[13]=-(yx*eye[0]+yy*eye[1]+yz*eye[2]);
+  o[14]=-(zx*eye[0]+zy*eye[1]+zz*eye[2]);
+  o[15]=1;
+  return o;
+}
+function mModel(tx, ty, tz, ang, sx, sy, sz) {
+  const c = Math.cos(ang), s = Math.sin(ang), o = new Float32Array(16);
+  o[0]=c*sx; o[1]=0; o[2]=-s*sx; o[3]=0;
+  o[4]=0;    o[5]=sy; o[6]=0;    o[7]=0;
+  o[8]=s*sz; o[9]=0; o[10]=c*sz; o[11]=0;
+  o[12]=tx;  o[13]=ty; o[14]=tz; o[15]=1;
+  return o;
+}
+function mInvert(a) {
+  const o = new Float32Array(16);
+  const a00=a[0],a01=a[1],a02=a[2],a03=a[3],a10=a[4],a11=a[5],a12=a[6],a13=a[7],
+        a20=a[8],a21=a[9],a22=a[10],a23=a[11],a30=a[12],a31=a[13],a32=a[14],a33=a[15];
+  const b00=a00*a11-a01*a10,b01=a00*a12-a02*a10,b02=a00*a13-a03*a10,
+        b03=a01*a12-a02*a11,b04=a01*a13-a03*a11,b05=a02*a13-a03*a12,
+        b06=a20*a31-a21*a30,b07=a20*a32-a22*a30,b08=a20*a33-a23*a30,
+        b09=a21*a32-a22*a31,b10=a21*a33-a23*a31,b11=a22*a33-a23*a32;
+  let det=b00*b11-b01*b10+b02*b09+b03*b08-b04*b07+b05*b06;
+  if (!det) return null; det = 1 / det;
+  o[0]=(a11*b11-a12*b10+a13*b09)*det; o[1]=(a02*b10-a01*b11-a03*b09)*det;
+  o[2]=(a31*b05-a32*b04+a33*b03)*det; o[3]=(a22*b04-a21*b05-a23*b03)*det;
+  o[4]=(a12*b08-a10*b11-a13*b07)*det; o[5]=(a00*b11-a02*b08+a03*b07)*det;
+  o[6]=(a32*b02-a30*b05-a33*b01)*det; o[7]=(a20*b05-a22*b02+a23*b01)*det;
+  o[8]=(a10*b10-a11*b08+a13*b06)*det; o[9]=(a01*b08-a00*b10-a03*b06)*det;
+  o[10]=(a30*b04-a31*b02+a33*b00)*det; o[11]=(a21*b02-a20*b04-a23*b00)*det;
+  o[12]=(a11*b07-a10*b09-a12*b06)*det; o[13]=(a00*b09-a01*b07+a02*b06)*det;
+  o[14]=(a31*b01-a30*b03-a32*b00)*det; o[15]=(a20*b03-a21*b01+a22*b00)*det;
+  return o;
 }
 
-function drawButton(i) {
-  const r = buttons[i], t = UNITS[i];
-  const affordable = playerCredits >= t.cost;
-  const cx = r.x + r.w / 2;
-  roundRect(r.x, r.y, r.w, r.h, 14);
-  ctx.fillStyle = affordable ? "#2c3c5c" : "#2e2e36";
-  ctx.fill();
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = affordable ? "#78b4ff" : "#5a5a64";
-  ctx.stroke();
-
-  ctx.textAlign = "center";
-  ctx.fillStyle = affordable ? "#ffffff" : "#96969f";
-  ctx.font = (r.h * 0.22) + "px system-ui, sans-serif";
-  ctx.fillText(t.name, cx, r.y + r.h * 0.30);
-
-  ctx.font = (r.h * 0.16) + "px system-ui, sans-serif";
-  ctx.fillStyle = "#ffd778";
-  ctx.fillText("Cost " + t.cost, cx, r.y + r.h * 0.55);
-  ctx.fillStyle = "#b4dcff";
-  ctx.fillText("PWR " + t.power + "   ARM " + t.armor, cx, r.y + r.h * 0.78);
-  ctx.textAlign = "left";
+let VP = null;
+function drawBox(color, tx, ty, tz, ang, sx, sy, sz) {
+  const model = mModel(tx, ty, tz, ang, sx, sy, sz);
+  gl.uniformMatrix4fv(uMVP, false, mMul(VP, model));
+  gl.uniformMatrix4fv(uModel, false, model);
+  gl.uniform3fv(uColor, color);
+  gl.drawArrays(gl.TRIANGLES, 0, 36);
 }
 
-function roundRect(x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
+function drawHpBar(x, y, z, frac, width) {
+  const f = clamp(frac, 0, 1);
+  drawBox([0.30, 0.09, 0.09], x, y, z, 0, width, 0.5, 0.5);          // track
+  const fg = width * f;
+  drawBox(f > 0.4 ? [0.27, 0.78, 0.35] : [0.86, 0.66, 0.16],
+          x - (width - fg) / 2, y + 0.01, z, 0, Math.max(0.001, fg), 0.55, 0.55); // fill
 }
 
-function render() {
-  // battlefield (top-down)
-  ctx.fillStyle = "#2f3a2b";
-  ctx.fillRect(0, 0, W, barTop);
-  // faint grid
-  ctx.strokeStyle = "rgba(255,255,255,0.045)";
-  ctx.lineWidth = 1;
-  const step = 60;
-  ctx.beginPath();
-  for (let x = 0; x <= W; x += step) { ctx.moveTo(x, fieldTop); ctx.lineTo(x, fieldBottom); }
-  for (let y = fieldTop; y <= fieldBottom; y += step) { ctx.moveTo(0, y); ctx.lineTo(W, y); }
-  ctx.stroke();
+function draw3D() {
+  const w = canvas.width, h = canvas.height;
+  gl.viewport(0, 0, w, h);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+  const proj = mPerspective(Math.PI / 4, w / h, 0.5, 400);
+  const view = mLookAt([0, 52, 60], [0, 0, 2], [0, 1, 0]);
+  VP = mMul(proj, view);
+
+  // ground
+  drawBox([0.17, 0.22, 0.15], 0, -0.5, 0, 0, fieldHalfX * 2 + 8, 1, fieldHalfZ * 2 + 8);
+  // centre line
+  drawBox([0.12, 0.16, 0.11], 0, 0.02, 0, 0, 0.6, 0.1, fieldHalfZ * 2);
 
   // rally marker
-  if (rally) {
-    ctx.strokeStyle = "rgba(120,180,255,0.7)"; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(rally.x, rally.y, 12, 0, Math.PI * 2); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(rally.x - 16, rally.y); ctx.lineTo(rally.x + 16, rally.y);
-    ctx.moveTo(rally.x, rally.y - 16); ctx.lineTo(rally.x, rally.y + 16); ctx.stroke();
-  }
+  if (rally) drawBox([0.42, 0.66, 1.0], rally.x, 0.1, rally.z, 0, 2.2, 0.2, 2.2);
 
-  drawBase(baseMargin, baseCenterY(), "#4682e6", playerBaseHp);
-  drawBase(W - baseMargin, baseCenterY(), "#e15042", enemyBaseHp);
+  // bases
+  drawBox([0.27, 0.51, 0.9], playerBaseX, baseHeight / 2, baseZ, 0, baseHalfX * 2, baseHeight, baseHalfZ * 2);
+  drawBox([0.88, 0.31, 0.26], enemyBaseX, baseHeight / 2, baseZ, 0, baseHalfX * 2, baseHeight, baseHalfZ * 2);
+  drawHpBar(playerBaseX, baseHeight + 2, baseZ, playerBaseHp / baseMaxHp, 8);
+  drawHpBar(enemyBaseX, baseHeight + 2, baseZ, enemyBaseHp / baseMaxHp, 8);
 
-  for (const u of units) drawUnit(u);
-
-  // HUD
-  ctx.fillStyle = "#ffffff";
-  ctx.font = (H * 0.05) + "px system-ui, sans-serif";
-  ctx.textAlign = "left";
-  ctx.fillText("Credits: " + Math.floor(playerCredits), W * 0.02, H * 0.075);
-  ctx.textAlign = "right";
-  ctx.fillStyle = "#ffbeb4";
-  ctx.fillText("Enemy base: " + enemyBaseHp, W * 0.98, H * 0.075);
-  ctx.textAlign = "left";
-
-  // deploy bar
-  ctx.fillStyle = "#12141c";
-  ctx.fillRect(0, barTop, W, H - barTop);
-  for (let i = 0; i < buttons.length; i++) drawButton(i);
-
-  if (gameOver) {
-    ctx.fillStyle = "rgba(0,0,0,0.75)";
-    ctx.fillRect(0, 0, W, barTop);
-    ctx.textAlign = "center";
-    ctx.fillStyle = playerWon ? "#78e682" : "#f06e64";
-    ctx.font = (H * 0.15) + "px system-ui, sans-serif";
-    ctx.fillText(playerWon ? "VICTORY" : "DEFEAT", W / 2, barTop * 0.48);
-    ctx.fillStyle = "#ffffff";
-    ctx.font = (H * 0.05) + "px system-ui, sans-serif";
-    ctx.fillText("Tap to play again", W / 2, barTop * 0.66);
-    ctx.textAlign = "left";
-  }
-}
-
-function handlePointer(px, py) {
-  if (gameOver) { reset(); return; }
-  // deploy bar?
-  for (let i = 0; i < buttons.length; i++) {
-    const r = buttons[i];
-    if (px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h) {
-      const t = UNITS[i];
-      if (playerCredits >= t.cost) { playerCredits -= t.cost; spawnUnit(t, SIDE.PLAYER); }
-      return;
+  // units
+  for (const u of units) {
+    const col = u.side === SIDE.PLAYER ? u.type.col : [0.92, 0.37, 0.31];
+    const ang = Math.atan2(u.dirx, u.dirz);
+    if (u.type.vehicle) {
+      drawBox(col, u.x, 1.1, u.z, ang, 3.4, 2.2, 5.0);         // hull
+      drawBox([col[0]*0.7, col[1]*0.7, col[2]*0.7], u.x, 2.4, u.z, ang, 1.8, 1.2, 2.4); // turret
+      drawHpBar(u.x, 4.4, u.z, u.hp / u.type.maxHp, 4.2);
+    } else {
+      drawBox(col, u.x, 1.4, u.z, ang, 1.6, 2.8, 1.6);         // soldier
+      drawHpBar(u.x, 3.6, u.z, u.hp / u.type.maxHp, 2.6);
     }
   }
-  // otherwise a tap on the field sets a rally point for future deploys
-  if (py < barTop && py > fieldTop) {
-    rally = { x: clamp(px, 8, W - 8), y: clamp(py, fieldTop + 10, fieldBottom - 10) };
+}
+
+// screen tap -> point on the ground plane (y=0)
+function unprojectToGround(cx, cy, rw, rh) {
+  if (!VP) return null;
+  const inv = mInvert(VP);
+  if (!inv) return null;
+  const xn = (cx / rw) * 2 - 1, yn = 1 - (cy / rh) * 2;
+  const near = transform(inv, xn, yn, -1), far = transform(inv, xn, yn, 1);
+  const dy = far[1] - near[1];
+  if (Math.abs(dy) < 1e-6) return null;
+  const t = -near[1] / dy;
+  return { x: near[0] + t * (far[0] - near[0]), z: near[2] + t * (far[2] - near[2]) };
+}
+function transform(m, x, y, z) {
+  const w = m[3]*x + m[7]*y + m[11]*z + m[15];
+  return [
+    (m[0]*x + m[4]*y + m[8]*z + m[12]) / w,
+    (m[1]*x + m[5]*y + m[9]*z + m[13]) / w,
+    (m[2]*x + m[6]*y + m[10]*z + m[14]) / w,
+  ];
+}
+
+// ===========================================================================
+// HUD (DOM overlay) + input
+// ===========================================================================
+const barEl = document.getElementById("bar");
+const creditsEl = document.getElementById("credits");
+const enemyHpEl = document.getElementById("enemyhp");
+const overEl = document.getElementById("over");
+const overTitle = document.getElementById("overtitle");
+const btnEls = [];
+UNITS.forEach((t, i) => {
+  const b = document.createElement("div");
+  b.className = "btn";
+  b.innerHTML = `<div class="n">${t.name}</div><div class="c">Cost ${t.cost}</div>` +
+                `<div class="s">PWR ${t.power} &nbsp; ARM ${t.armor}</div>`;
+  b.addEventListener("click", () => deploy(i));
+  barEl.appendChild(b);
+  btnEls.push(b);
+});
+overEl.addEventListener("click", () => { reset(); });
+
+function deploy(i) {
+  if (gameOver) return;
+  const t = UNITS[i];
+  if (playerCredits >= t.cost) { playerCredits -= t.cost; spawnUnit(t, SIDE.PLAYER); }
+}
+// test hook
+window.__deploy = deploy;
+
+canvas.addEventListener("pointerdown", (e) => {
+  if (gameOver) return;
+  const rect = canvas.getBoundingClientRect();
+  const p = unprojectToGround(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
+  if (p) rally = { x: clamp(p.x, -fieldHalfX, fieldHalfX), z: clamp(p.z, -fieldHalfZ, fieldHalfZ) };
+});
+
+function updateHud() {
+  creditsEl.textContent = "Credits: " + Math.floor(playerCredits);
+  enemyHpEl.textContent = "Enemy base: " + enemyBaseHp;
+  for (let i = 0; i < UNITS.length; i++) {
+    btnEls[i].classList.toggle("dis", playerCredits < UNITS[i].cost);
+  }
+  if (gameOver) {
+    overEl.classList.remove("hidden");
+    overTitle.textContent = playerWon ? "VICTORY" : "DEFEAT";
+    overTitle.style.color = playerWon ? "#78e682" : "#f06e64";
+  } else {
+    overEl.classList.add("hidden");
   }
 }
 
-canvas.addEventListener("pointerdown", (e) => {
-  const rect = canvas.getBoundingClientRect();
-  handlePointer(e.clientX - rect.left, e.clientY - rect.top);
-});
-
-// Test hook: deploy unit i (used by the automated playtest).
-window.__deploy = (i) => handlePointer(buttons[i].x + 1, buttons[i].y + 1);
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.floor(window.innerWidth * dpr);
+  canvas.height = Math.floor(window.innerHeight * dpr);
+  canvas.style.width = window.innerWidth + "px";
+  canvas.style.height = window.innerHeight + "px";
+}
+window.addEventListener("resize", resize);
 
 let last = performance.now();
 function loop(now) {
-  let dt = (now - last) / 1000;
-  last = now;
+  let dt = (now - last) / 1000; last = now;
   if (dt > 0.05) dt = 0.05;
   update(dt);
-  render();
+  draw3D();
+  updateHud();
   requestAnimationFrame(loop);
 }
 
-window.addEventListener("resize", resize);
 reset();
 resize();
 requestAnimationFrame(loop);
