@@ -60,6 +60,19 @@ gradle wrapper          # first time only, generates ./gradlew
 > Note: the binary `gradlew`/`gradle-wrapper.jar` are not committed. Android
 > Studio provides them, or run `gradle wrapper` once to generate them.
 
+## Play in a browser (no Android needed)
+
+The exact same game — same army, power points, and armor — is ported to an
+HTML5 canvas in [`web/index.html`](web/index.html). Just open that file in any
+browser (desktop or mobile) and play. It works with mouse or touch.
+
+```bash
+# or serve it locally:
+cd android-game/web && python3 -m http.server 8080   # then open http://localhost:8080
+```
+
+`web/screenshot-battle.png` shows it running in Chromium.
+
 ## Controls
 
 - **Tap a unit card** on the bottom bar to deploy it (if you have the credits).
