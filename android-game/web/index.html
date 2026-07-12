@@ -160,6 +160,8 @@ function update(dt) {
           const dmg = Math.max(1, u.type.power - baseArmor);
           if (u.side === SIDE.PLAYER) enemyBaseHp -= dmg; else playerBaseHp -= dmg;
         }
+        const m = muzzle(u);
+        spawnFlash(m.x, m.y, m.z);
         u.cooldown = u.type.cd;
       }
       continue;
@@ -178,10 +180,20 @@ function update(dt) {
     u.z = clamp(u.z + u.dirz * u.type.speed * dt, -fieldHalfZ, fieldHalfZ);
   }
 
+  for (const u of units) {
+    if (u.hp <= 0) spawnExplosion(u.x, u.type.vehicle ? 1.6 : 1.4, u.z, u.type.vehicle ? 1.5 : 0.9);
+  }
   units = units.filter(u => u.hp > 0);
 
-  if (enemyBaseHp <= 0) { enemyBaseHp = 0; gameOver = true; playerWon = true; }
-  else if (playerBaseHp <= 0) { playerBaseHp = 0; gameOver = true; playerWon = false; }
+  if (enemyBaseHp <= 0) {
+    enemyBaseHp = 0;
+    if (!gameOver) spawnExplosion(enemyBaseX, baseHeight / 2, baseZ, 4);
+    gameOver = true; playerWon = true;
+  } else if (playerBaseHp <= 0) {
+    playerBaseHp = 0;
+    if (!gameOver) spawnExplosion(playerBaseX, baseHeight / 2, baseZ, 4);
+    gameOver = true; playerWon = false;
+  }
 }
 
 // ===========================================================================
@@ -197,12 +209,13 @@ varying vec3 vN;
 void main(){ gl_Position = uMVP * vec4(aPos,1.0); vN = mat3(uModel) * aNormal; }`;
 const FSRC = `
 precision mediump float;
-varying vec3 vN; uniform vec3 uColor;
+varying vec3 vN; uniform vec3 uColor; uniform float uAlpha; uniform float uUnlit;
 void main(){
   vec3 n = normalize(vN);
   vec3 L = normalize(vec3(0.45,1.0,0.35));
   float d = max(dot(n,L),0.0);
-  gl_FragColor = vec4(uColor*(0.42+0.58*d), 1.0);
+  vec3 lit = uColor*(0.42+0.58*d);
+  gl_FragColor = vec4(mix(lit, uColor, uUnlit), uAlpha);
 }`;
 
 function compile(type, src) {
@@ -220,6 +233,8 @@ const aNormal = gl.getAttribLocation(prog, "aNormal");
 const uMVP = gl.getUniformLocation(prog, "uMVP");
 const uModel = gl.getUniformLocation(prog, "uModel");
 const uColor = gl.getUniformLocation(prog, "uColor");
+const uAlpha = gl.getUniformLocation(prog, "uAlpha");
+const uUnlit = gl.getUniformLocation(prog, "uUnlit");
 
 // unit cube (-0.5..0.5) with per-face normals
 function buildCube() {
@@ -249,6 +264,7 @@ gl.enableVertexAttribArray(aNormal);
 gl.vertexAttribPointer(aNormal, 3, gl.FLOAT, false, 24, 12);
 gl.enable(gl.DEPTH_TEST);
 gl.clearColor(0.055, 0.063, 0.086, 1);
+gl.blendFunc(gl.SRC_ALPHA, gl.ONE); // additive glow for effects
 
 // ---- tiny mat4 lib (column-major) ------------------------------------------
 function mMul(a, b) {
@@ -313,11 +329,13 @@ function mInvert(a) {
 }
 
 let VP = null;
-function drawBox(color, tx, ty, tz, ang, sx, sy, sz) {
+function drawBox(color, tx, ty, tz, ang, sx, sy, sz, alpha, unlit) {
   const model = mModel(tx, ty, tz, ang, sx, sy, sz);
   gl.uniformMatrix4fv(uMVP, false, mMul(VP, model));
   gl.uniformMatrix4fv(uModel, false, model);
   gl.uniform3fv(uColor, color);
+  gl.uniform1f(uAlpha, alpha === undefined ? 1 : alpha);
+  gl.uniform1f(uUnlit, unlit ? 1 : 0);
   gl.drawArrays(gl.TRIANGLES, 0, 36);
 }
 
@@ -329,14 +347,90 @@ function drawHpBar(x, y, z, frac, width) {
           x - (width - fg) / 2, y + 0.01, z, 0, Math.max(0.001, fg), 0.55, 0.55); // fill
 }
 
+// ---- orbit camera ----------------------------------------------------------
+let camYaw = 0, camPitch = 0.73, camDist = 78;
+const camCenter = [0, 0, 2];
+
+// ---- effects: muzzle flashes + explosions ----------------------------------
+let flashes = [], explosions = [];
+function spawnFlash(x, y, z) { flashes.push({ x, y, z, life: 0.09, max: 0.09 }); }
+function spawnExplosion(x, y, z, scale) {
+  const parts = [];
+  for (let i = 0; i < 12; i++) {
+    const a = Math.random() * Math.PI * 2, up = Math.random() * 0.8 + 0.35;
+    const sp = (Math.random() * 0.6 + 0.4) * scale * 11;
+    parts.push({ x, y, z, vx: Math.cos(a) * sp, vy: up * sp, vz: Math.sin(a) * sp,
+                 col: Math.random() < 0.5 ? [1, 0.55, 0.16] : [1, 0.85, 0.3],
+                 sz: (Math.random() * 0.5 + 0.4) * scale });
+  }
+  explosions.push({ parts, life: 0.55, max: 0.55 });
+}
+function updateEffects(dt) {
+  for (const f of flashes) f.life -= dt;
+  flashes = flashes.filter(f => f.life > 0);
+  for (const e of explosions) {
+    e.life -= dt;
+    for (const p of e.parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt; p.vy -= 20 * dt; }
+  }
+  explosions = explosions.filter(e => e.life > 0);
+}
+function drawEffects() {
+  gl.enable(gl.BLEND);
+  gl.depthMask(false);
+  for (const f of flashes) {
+    const a = f.life / f.max, s = 0.8 + (1 - a) * 1.8;
+    drawBox([1, 0.9, 0.45], f.x, f.y, f.z, 0, s, s, s, a, 1);
+  }
+  for (const e of explosions) {
+    const a = e.life / e.max;
+    for (const p of e.parts) drawBox(p.col, p.x, p.y, p.z, 0, p.sz, p.sz, p.sz, a * 0.9, 1);
+  }
+  gl.depthMask(true);
+  gl.disable(gl.BLEND);
+}
+
+// tip of a unit's weapon, in world space (used for muzzle flashes)
+function muzzle(u) {
+  const reach = u.type.vehicle ? 4.6 : 2.0;
+  const y = u.type.vehicle ? 2.7 : 1.7;
+  return { x: u.x + u.dirx * reach, y, z: u.z + u.dirz * reach };
+}
+
+function drawUnitModel(u) {
+  const col = u.side === SIDE.PLAYER ? u.type.col : [0.92, 0.37, 0.31];
+  const dark = [col[0] * 0.5, col[1] * 0.5, col[2] * 0.5];
+  const turr = [col[0] * 0.78, col[1] * 0.78, col[2] * 0.78];
+  const gun = [0.14, 0.15, 0.18];
+  const ang = Math.atan2(u.dirx, u.dirz);
+  const px = u.dirz, pz = -u.dirx; // perpendicular to facing (tread offset)
+  if (u.type.vehicle) {
+    drawBox(dark, u.x + px * 1.5, 0.7, u.z + pz * 1.5, ang, 0.9, 1.4, 5.2); // tread L
+    drawBox(dark, u.x - px * 1.5, 0.7, u.z - pz * 1.5, ang, 0.9, 1.4, 5.2); // tread R
+    drawBox(col,  u.x, 1.5, u.z, ang, 2.6, 1.6, 4.4);                       // hull
+    drawBox(turr, u.x, 2.7, u.z, ang, 1.9, 1.2, 2.2);                       // turret
+    drawBox(gun,  u.x + u.dirx * 3.4, 2.7, u.z + u.dirz * 3.4, ang, 0.42, 0.42, 2.8); // barrel
+    drawHpBar(u.x, 4.7, u.z, u.hp / u.type.maxHp, 4.2);
+  } else {
+    const head = [Math.min(1, col[0] + 0.14), Math.min(1, col[1] + 0.14), Math.min(1, col[2] + 0.14)];
+    drawBox(col,  u.x, 1.2, u.z, ang, 1.4, 2.0, 1.4);                       // body
+    drawBox(head, u.x, 2.5, u.z, ang, 0.9, 0.9, 0.9);                       // head
+    drawBox(gun,  u.x + u.dirx * 1.1, 1.7, u.z + u.dirz * 1.1, ang, 0.26, 0.26, 1.7); // rifle
+    drawHpBar(u.x, 3.5, u.z, u.hp / u.type.maxHp, 2.6);
+  }
+}
+
 function draw3D() {
   const w = canvas.width, h = canvas.height;
   gl.viewport(0, 0, w, h);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-  const proj = mPerspective(Math.PI / 4, w / h, 0.5, 400);
-  const view = mLookAt([0, 52, 60], [0, 0, 2], [0, 1, 0]);
-  VP = mMul(proj, view);
+  const proj = mPerspective(Math.PI / 4, w / h, 0.5, 500);
+  const eye = [
+    camCenter[0] + camDist * Math.cos(camPitch) * Math.sin(camYaw),
+    camCenter[1] + camDist * Math.sin(camPitch),
+    camCenter[2] + camDist * Math.cos(camPitch) * Math.cos(camYaw),
+  ];
+  VP = mMul(proj, mLookAt(eye, camCenter, [0, 1, 0]));
 
   // ground
   drawBox([0.17, 0.22, 0.15], 0, -0.5, 0, 0, fieldHalfX * 2 + 8, 1, fieldHalfZ * 2 + 8);
@@ -353,18 +447,10 @@ function draw3D() {
   drawHpBar(enemyBaseX, baseHeight + 2, baseZ, enemyBaseHp / baseMaxHp, 8);
 
   // units
-  for (const u of units) {
-    const col = u.side === SIDE.PLAYER ? u.type.col : [0.92, 0.37, 0.31];
-    const ang = Math.atan2(u.dirx, u.dirz);
-    if (u.type.vehicle) {
-      drawBox(col, u.x, 1.1, u.z, ang, 3.4, 2.2, 5.0);         // hull
-      drawBox([col[0]*0.7, col[1]*0.7, col[2]*0.7], u.x, 2.4, u.z, ang, 1.8, 1.2, 2.4); // turret
-      drawHpBar(u.x, 4.4, u.z, u.hp / u.type.maxHp, 4.2);
-    } else {
-      drawBox(col, u.x, 1.4, u.z, ang, 1.6, 2.8, 1.6);         // soldier
-      drawHpBar(u.x, 3.6, u.z, u.hp / u.type.maxHp, 2.6);
-    }
-  }
+  for (const u of units) drawUnitModel(u);
+
+  // glowing effects on top
+  drawEffects();
 }
 
 // screen tap -> point on the ground plane (y=0)
@@ -416,12 +502,57 @@ function deploy(i) {
 // test hook
 window.__deploy = deploy;
 
+// Field input: drag to orbit, wheel/pinch to zoom, quick tap to set a rally point.
+const ptrs = new Map();
+let drag = null, pinch = null;
+function ptrDist() {
+  const v = [...ptrs.values()];
+  return v.length < 2 ? 0 : Math.hypot(v[0].x - v[1].x, v[0].y - v[1].y);
+}
 canvas.addEventListener("pointerdown", (e) => {
-  if (gameOver) return;
-  const rect = canvas.getBoundingClientRect();
-  const p = unprojectToGround(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
-  if (p) rally = { x: clamp(p.x, -fieldHalfX, fieldHalfX), z: clamp(p.z, -fieldHalfZ, fieldHalfZ) };
+  if (canvas.setPointerCapture) try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+  ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (ptrs.size === 1) {
+    drag = { id: e.pointerId, lx: e.clientX, ly: e.clientY, sx: e.clientX, sy: e.clientY };
+  } else if (ptrs.size === 2) {
+    drag = null; pinch = { dist: ptrDist(), cam: camDist };
+  }
 });
+canvas.addEventListener("pointermove", (e) => {
+  const p = ptrs.get(e.pointerId);
+  if (!p) return;
+  if (ptrs.size >= 2 && pinch) {
+    p.x = e.clientX; p.y = e.clientY;
+    const nd = ptrDist();
+    if (nd > 0) camDist = clamp(pinch.cam * (pinch.dist / nd), 28, 150);
+    return;
+  }
+  if (drag && e.pointerId === drag.id) {
+    camYaw -= (e.clientX - drag.lx) * 0.006;
+    camPitch = clamp(camPitch + (e.clientY - drag.ly) * 0.006, 0.22, 1.45);
+    drag.lx = e.clientX; drag.ly = e.clientY;
+  }
+  p.x = e.clientX; p.y = e.clientY;
+});
+function endPtr(e) {
+  ptrs.delete(e.pointerId);
+  if (pinch && ptrs.size < 2) pinch = null;
+  if (drag && e.pointerId === drag.id) {
+    const moved = Math.abs(e.clientX - drag.sx) + Math.abs(e.clientY - drag.sy);
+    if (moved < 6 && !gameOver) {
+      const rect = canvas.getBoundingClientRect();
+      const g = unprojectToGround(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
+      if (g) rally = { x: clamp(g.x, -fieldHalfX, fieldHalfX), z: clamp(g.z, -fieldHalfZ, fieldHalfZ) };
+    }
+    drag = null;
+  }
+}
+canvas.addEventListener("pointerup", endPtr);
+canvas.addEventListener("pointercancel", endPtr);
+canvas.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  camDist = clamp(camDist * (1 + e.deltaY * 0.001), 28, 150);
+}, { passive: false });
 
 function updateHud() {
   creditsEl.textContent = "Credits: " + Math.floor(playerCredits);
@@ -452,6 +583,7 @@ function loop(now) {
   let dt = (now - last) / 1000; last = now;
   if (dt > 0.05) dt = 0.05;
   update(dt);
+  updateEffects(dt);
   draw3D();
   updateHud();
   requestAnimationFrame(loop);
