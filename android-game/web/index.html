@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
-<title>Red Alert Basic</title>
+<title>Red Alert Basic — 2D</title>
 <style>
   html, body {
     margin: 0; padding: 0; height: 100%;
     background: #12141c; overflow: hidden;
-    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     -webkit-user-select: none; user-select: none;
     -webkit-tap-highlight-color: transparent;
   }
@@ -19,17 +19,17 @@
 <canvas id="game"></canvas>
 <script>
 // ---------------------------------------------------------------------------
-// Red Alert Basic — browser port of the Android game.
-// Same army, same power points & armor, same tug-of-war mechanics.
+// Red Alert Basic — TOP-DOWN 2D battle.
+// Units maneuver freely on a 2D field, seek the nearest enemy, and fight.
+// Power = attack, Armor = damage reduction. Damage = max(1, power - armor).
+// Tap the field to set a rally point for the units you deploy next.
 // ---------------------------------------------------------------------------
 
-// The army roster. Power = attack, Armor = damage reduction.
-// Damage per hit = max(1, attackerPower - targetArmor).
 const UNITS = [
-  { name: "Rifle",  cost: 50,  power: 8,  armor: 2,  maxHp: 40,  speed: 90, range: 60,  cd: 0.6, vehicle: false },
-  { name: "Rocket", cost: 80,  power: 16, armor: 3,  maxHp: 35,  speed: 70, range: 150, cd: 1.0, vehicle: false },
-  { name: "L.Tank", cost: 150, power: 26, armor: 10, maxHp: 120, speed: 60, range: 120, cd: 1.1, vehicle: true  },
-  { name: "H.Tank", cost: 300, power: 46, armor: 20, maxHp: 250, speed: 40, range: 150, cd: 1.4, vehicle: true  },
+  { name: "Rifle",  cost: 50,  power: 8,  armor: 2,  maxHp: 40,  speed: 70, range: 55,  cd: 0.6, vehicle: false },
+  { name: "Rocket", cost: 80,  power: 16, armor: 3,  maxHp: 35,  speed: 58, range: 130, cd: 1.0, vehicle: false },
+  { name: "L.Tank", cost: 150, power: 26, armor: 10, maxHp: 120, speed: 52, range: 105, cd: 1.1, vehicle: true  },
+  { name: "H.Tank", cost: 300, power: 46, armor: 20, maxHp: 250, speed: 38, range: 130, cd: 1.4, vehicle: true  },
 ];
 
 const SIDE = { PLAYER: 0, ENEMY: 1 };
@@ -38,9 +38,10 @@ const canvas = document.getElementById("game");
 const ctx = canvas.getContext("2d");
 
 let W = 0, H = 0, dpr = 1;
-let groundY = 0, barTop = 0;
-const baseMargin = 90;
+let fieldTop = 0, fieldBottom = 0, barTop = 0;
+const baseMargin = 70;
 
+const baseHalf = 26;          // half-size of a base square
 const baseMaxHp = 500, baseArmor = 5;
 let playerBaseHp, enemyBaseHp;
 let playerCredits, enemyCredits;
@@ -51,6 +52,16 @@ let units = [];
 let buttons = [];
 let gameOver = false, playerWon = false;
 
+// Where newly deployed player units are told to head first (defaults to enemy base).
+let rally = null;
+
+function baseCenterY() { return (fieldTop + fieldBottom) / 2; }
+function enemyBaseOf(side) {
+  return side === SIDE.PLAYER
+    ? { x: W - baseMargin, y: baseCenterY() }
+    : { x: baseMargin, y: baseCenterY() };
+}
+
 function reset() {
   units = [];
   playerBaseHp = baseMaxHp;
@@ -60,6 +71,7 @@ function reset() {
   enemySpawnTimer = 0;
   gameOver = false;
   playerWon = false;
+  rally = null;
 }
 
 function resize() {
@@ -75,38 +87,38 @@ function resize() {
 }
 
 function layout() {
-  groundY = H * 0.34;
-  const barH = H * 0.30;
+  const barH = H * 0.24;
   barTop = H - barH;
+  fieldTop = H * 0.02;
+  fieldBottom = barTop - 6;
   buttons = [];
   const n = UNITS.length;
   const pad = W * 0.015;
   const bw = (W - pad * (n + 1)) / n;
-  const bh = barH * 0.74;
+  const bh = barH * 0.78;
   const by = barTop + (barH - bh) / 2;
   for (let i = 0; i < n; i++) {
     buttons.push({ x: pad + i * (bw + pad), y: by, w: bw, h: bh });
   }
 }
 
+function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
 function spawnUnit(type, side) {
-  const x = side === SIDE.PLAYER ? baseMargin + 20 : W - baseMargin - 20;
-  const jitter = (Math.random() - 0.5) * 46;
-  units.push({ type, side, x, y: groundY + jitter, hp: type.maxHp, cooldown: 0 });
+  const bx = side === SIDE.PLAYER ? baseMargin + 34 : W - baseMargin - 34;
+  const y = clamp(baseCenterY() + (Math.random() - 0.5) * (fieldBottom - fieldTop) * 0.8, fieldTop + 12, fieldBottom - 12);
+  const goal = side === SIDE.PLAYER && rally ? { x: rally.x, y: rally.y } : null;
+  units.push({ type, side, x: bx, y, hp: type.maxHp, cooldown: 0, dirx: side === SIDE.PLAYER ? 1 : -1, diry: 0, goal });
 }
 
-function nearestEnemyInRange(u) {
-  let best = null, bestDist = Infinity;
+function nearestEnemyUnit(u) {
+  let best = null, bestD2 = Infinity;
   for (const o of units) {
     if (o.side === u.side || o.hp <= 0) continue;
-    const d = Math.abs(o.x - u.x);
-    if (d <= u.type.range && d < bestDist) { bestDist = d; best = o; }
+    const dx = o.x - u.x, dy = o.y - u.y, d2 = dx * dx + dy * dy;
+    if (d2 < bestD2) { bestD2 = d2; best = o; }
   }
   return best;
-}
-
-function takeDamage(target, power) {
-  target.hp -= Math.max(1, power - target.type.armor);
 }
 
 function update(dt) {
@@ -115,7 +127,6 @@ function update(dt) {
   playerCredits = Math.min(maxCredits, playerCredits + playerIncome * dt);
   enemyCredits = Math.min(maxCredits, enemyCredits + enemyIncome * dt);
 
-  // Enemy AI: deploy the strongest unit it can afford.
   enemySpawnTimer -= dt;
   if (enemySpawnTimer <= 0) {
     const affordable = UNITS.filter(t => t.cost <= enemyCredits);
@@ -123,30 +134,66 @@ function update(dt) {
       const choice = affordable[affordable.length - 1];
       enemyCredits -= choice.cost;
       spawnUnit(choice, SIDE.ENEMY);
-      enemySpawnTimer = 1.6;
+      enemySpawnTimer = 1.5;
     } else {
       enemySpawnTimer = 0.4;
     }
   }
 
+  const sep = 26;
   for (const u of units) {
     if (u.hp <= 0) continue;
     u.cooldown -= dt;
-    const enemy = nearestEnemyInRange(u);
+
+    // Pick a goal: nearest enemy unit, else this unit's rally point, else enemy base.
+    const enemy = nearestEnemyUnit(u);
+    let tx, ty, targetUnit = null, targetBase = false;
     if (enemy) {
-      if (u.cooldown <= 0) { takeDamage(enemy, u.type.power); u.cooldown = u.type.cd; }
+      tx = enemy.x; ty = enemy.y; targetUnit = enemy;
+    } else if (u.goal) {
+      tx = u.goal.x; ty = u.goal.y;
     } else {
-      const baseX = u.side === SIDE.PLAYER ? W - baseMargin : baseMargin;
-      if (Math.abs(baseX - u.x) <= u.type.range) {
-        if (u.cooldown <= 0) {
+      const b = enemyBaseOf(u.side); tx = b.x; ty = b.y; targetBase = true;
+    }
+
+    // If we reached a plain rally point (no enemies), release it and head for the base.
+    if (!enemy && u.goal) {
+      const gd = Math.hypot(u.goal.x - u.x, u.goal.y - u.y);
+      if (gd < 24) { u.goal = null; }
+    }
+
+    const dx = tx - u.x, dy = ty - u.y;
+    const dist = Math.hypot(dx, dy) || 1;
+
+    // Attack range: against a unit use its position; against the base include its size.
+    const effectiveRange = targetBase ? u.type.range + baseHalf : u.type.range;
+    if ((targetUnit || targetBase) && dist <= effectiveRange) {
+      u.dirx = dx / dist; u.diry = dy / dist;
+      if (u.cooldown <= 0) {
+        if (targetUnit) {
+          targetUnit.hp -= Math.max(1, u.type.power - targetUnit.type.armor);
+        } else {
           const dmg = Math.max(1, u.type.power - baseArmor);
           if (u.side === SIDE.PLAYER) enemyBaseHp -= dmg; else playerBaseHp -= dmg;
-          u.cooldown = u.type.cd;
         }
-      } else {
-        u.x += (u.side === SIDE.PLAYER ? 1 : -1) * u.type.speed * dt;
+        u.cooldown = u.type.cd;
       }
+      continue; // hold position while firing
     }
+
+    // Steer toward the goal, plus a little separation from crowded allies.
+    let vx = dx / dist, vy = dy / dist;
+    let sx = 0, sy = 0;
+    for (const o of units) {
+      if (o === u || o.side !== u.side || o.hp <= 0) continue;
+      const ox = u.x - o.x, oy = u.y - o.y, d2 = ox * ox + oy * oy;
+      if (d2 > 0 && d2 < sep * sep) { const d = Math.sqrt(d2); sx += ox / d; sy += oy / d; }
+    }
+    vx += sx * 0.5; vy += sy * 0.5;
+    const vl = Math.hypot(vx, vy) || 1;
+    u.dirx = vx / vl; u.diry = vy / vl;
+    u.x = clamp(u.x + u.dirx * u.type.speed * dt, 8, W - 8);
+    u.y = clamp(u.y + u.diry * u.type.speed * dt, fieldTop + 10, fieldBottom - 10);
   }
 
   units = units.filter(u => u.hp > 0);
@@ -155,33 +202,42 @@ function update(dt) {
   else if (playerBaseHp <= 0) { playerBaseHp = 0; gameOver = true; playerWon = false; }
 }
 
-function bar(x, y, w, h, frac, fg) {
+function bar(x, y, w, h, frac) {
   const f = Math.max(0, Math.min(1, frac));
   ctx.fillStyle = "#3c1414";
   ctx.fillRect(x, y, w, h);
-  ctx.fillStyle = fg || (f > 0.4 ? "#46c85a" : "#dcaa28");
+  ctx.fillStyle = f > 0.4 ? "#46c85a" : "#dcaa28";
   ctx.fillRect(x, y, w * f, h);
 }
 
-function drawBase(cx, color, hp) {
-  const w = 46, h = 110, top = groundY - h * 0.6;
+function drawBase(cx, cy, color, hp) {
+  ctx.fillStyle = "rgba(0,0,0,0.35)";
+  ctx.fillRect(cx - baseHalf, cy - baseHalf + 3, baseHalf * 2, baseHalf * 2);
   ctx.fillStyle = color;
-  ctx.fillRect(cx - w / 2, top, w, h);
-  bar(cx - w / 2, top - 16, w, 10, hp / baseMaxHp);
+  ctx.fillRect(cx - baseHalf, cy - baseHalf, baseHalf * 2, baseHalf * 2);
+  ctx.strokeStyle = "rgba(255,255,255,0.35)";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(cx - baseHalf, cy - baseHalf, baseHalf * 2, baseHalf * 2);
+  bar(cx - baseHalf, cy - baseHalf - 14, baseHalf * 2, 8, hp / baseMaxHp);
 }
 
 function drawUnit(u) {
-  const w = u.type.vehicle ? 54 : 26;
-  const h = u.type.vehicle ? 30 : 38;
-  const top = u.y - h, left = u.x - w / 2;
+  const r = u.type.vehicle ? 15 : 9;
+  // shadow
+  ctx.fillStyle = "rgba(0,0,0,0.30)";
+  ctx.beginPath(); ctx.ellipse(u.x, u.y + r * 0.7, r, r * 0.55, 0, 0, Math.PI * 2); ctx.fill();
+  // body
   ctx.fillStyle = u.side === SIDE.PLAYER ? "#5a96f5" : "#eb5f50";
-  ctx.fillRect(left, top, w, h);
-  // barrel
-  ctx.fillStyle = "#282830";
-  const dir = u.side === SIDE.PLAYER ? 1 : -1;
-  const ny = u.type.vehicle ? top + h * 0.35 : top + h * 0.25;
-  ctx.fillRect(u.x, ny, dir * (w * 0.5), 5);
-  bar(left, top - 10, w, 6, u.hp / u.type.maxHp);
+  ctx.beginPath(); ctx.arc(u.x, u.y, r, 0, Math.PI * 2); ctx.fill();
+  if (u.type.vehicle) {
+    ctx.strokeStyle = "rgba(0,0,0,0.5)"; ctx.lineWidth = 2; ctx.stroke();
+  }
+  // barrel/facing
+  ctx.strokeStyle = "#20242c"; ctx.lineWidth = u.type.vehicle ? 4 : 3;
+  ctx.beginPath(); ctx.moveTo(u.x, u.y);
+  ctx.lineTo(u.x + u.dirx * (r + 6), u.y + u.diry * (r + 6)); ctx.stroke();
+  // hp
+  bar(u.x - r, u.y - r - 8, r * 2, 4, u.hp / u.type.maxHp);
 }
 
 function drawButton(i) {
@@ -197,16 +253,14 @@ function drawButton(i) {
 
   ctx.textAlign = "center";
   ctx.fillStyle = affordable ? "#ffffff" : "#96969f";
-  ctx.font = (r.h * 0.20) + "px system-ui, sans-serif";
-  ctx.fillText(t.name, cx, r.y + r.h * 0.28);
+  ctx.font = (r.h * 0.22) + "px system-ui, sans-serif";
+  ctx.fillText(t.name, cx, r.y + r.h * 0.30);
 
-  ctx.font = (r.h * 0.15) + "px system-ui, sans-serif";
+  ctx.font = (r.h * 0.16) + "px system-ui, sans-serif";
   ctx.fillStyle = "#ffd778";
-  ctx.fillText("Cost " + t.cost, cx, r.y + r.h * 0.52);
+  ctx.fillText("Cost " + t.cost, cx, r.y + r.h * 0.55);
   ctx.fillStyle = "#b4dcff";
-  ctx.fillText("PWR " + t.power + "   ARM " + t.armor, cx, r.y + r.h * 0.72);
-  ctx.fillStyle = "#bebec8";
-  ctx.fillText("HP " + t.maxHp, cx, r.y + r.h * 0.90);
+  ctx.fillText("PWR " + t.power + "   ARM " + t.armor, cx, r.y + r.h * 0.78);
   ctx.textAlign = "left";
 }
 
@@ -221,24 +275,39 @@ function roundRect(x, y, w, h, r) {
 }
 
 function render() {
-  ctx.fillStyle = "#1c1e26";
-  ctx.fillRect(0, 0, W, H);
-  ctx.fillStyle = "#3a4234";
-  ctx.fillRect(0, groundY - H * 0.12, W, barTop - (groundY - H * 0.12));
+  // battlefield (top-down)
+  ctx.fillStyle = "#2f3a2b";
+  ctx.fillRect(0, 0, W, barTop);
+  // faint grid
+  ctx.strokeStyle = "rgba(255,255,255,0.045)";
+  ctx.lineWidth = 1;
+  const step = 60;
+  ctx.beginPath();
+  for (let x = 0; x <= W; x += step) { ctx.moveTo(x, fieldTop); ctx.lineTo(x, fieldBottom); }
+  for (let y = fieldTop; y <= fieldBottom; y += step) { ctx.moveTo(0, y); ctx.lineTo(W, y); }
+  ctx.stroke();
 
-  drawBase(baseMargin, "#4682e6", playerBaseHp);
-  drawBase(W - baseMargin, "#e15042", enemyBaseHp);
+  // rally marker
+  if (rally) {
+    ctx.strokeStyle = "rgba(120,180,255,0.7)"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(rally.x, rally.y, 12, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(rally.x - 16, rally.y); ctx.lineTo(rally.x + 16, rally.y);
+    ctx.moveTo(rally.x, rally.y - 16); ctx.lineTo(rally.x, rally.y + 16); ctx.stroke();
+  }
+
+  drawBase(baseMargin, baseCenterY(), "#4682e6", playerBaseHp);
+  drawBase(W - baseMargin, baseCenterY(), "#e15042", enemyBaseHp);
 
   for (const u of units) drawUnit(u);
 
   // HUD
   ctx.fillStyle = "#ffffff";
-  ctx.font = (H * 0.055) + "px system-ui, sans-serif";
+  ctx.font = (H * 0.05) + "px system-ui, sans-serif";
   ctx.textAlign = "left";
-  ctx.fillText("Credits: " + Math.floor(playerCredits), W * 0.02, H * 0.09);
+  ctx.fillText("Credits: " + Math.floor(playerCredits), W * 0.02, H * 0.075);
   ctx.textAlign = "right";
   ctx.fillStyle = "#ffbeb4";
-  ctx.fillText("Enemy base: " + enemyBaseHp, W * 0.98, H * 0.09);
+  ctx.fillText("Enemy base: " + enemyBaseHp, W * 0.98, H * 0.075);
   ctx.textAlign = "left";
 
   // deploy bar
@@ -251,17 +320,18 @@ function render() {
     ctx.fillRect(0, 0, W, barTop);
     ctx.textAlign = "center";
     ctx.fillStyle = playerWon ? "#78e682" : "#f06e64";
-    ctx.font = (H * 0.16) + "px system-ui, sans-serif";
-    ctx.fillText(playerWon ? "VICTORY" : "DEFEAT", W / 2, barTop * 0.5);
+    ctx.font = (H * 0.15) + "px system-ui, sans-serif";
+    ctx.fillText(playerWon ? "VICTORY" : "DEFEAT", W / 2, barTop * 0.48);
     ctx.fillStyle = "#ffffff";
-    ctx.font = (H * 0.06) + "px system-ui, sans-serif";
-    ctx.fillText("Tap to play again", W / 2, barTop * 0.72);
+    ctx.font = (H * 0.05) + "px system-ui, sans-serif";
+    ctx.fillText("Tap to play again", W / 2, barTop * 0.66);
     ctx.textAlign = "left";
   }
 }
 
 function handlePointer(px, py) {
   if (gameOver) { reset(); return; }
+  // deploy bar?
   for (let i = 0; i < buttons.length; i++) {
     const r = buttons[i];
     if (px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h) {
@@ -270,6 +340,10 @@ function handlePointer(px, py) {
       return;
     }
   }
+  // otherwise a tap on the field sets a rally point for future deploys
+  if (py < barTop && py > fieldTop) {
+    rally = { x: clamp(px, 8, W - 8), y: clamp(py, fieldTop + 10, fieldBottom - 10) };
+  }
 }
 
 canvas.addEventListener("pointerdown", (e) => {
@@ -277,7 +351,7 @@ canvas.addEventListener("pointerdown", (e) => {
   handlePointer(e.clientX - rect.left, e.clientY - rect.top);
 });
 
-// Expose a tiny hook so an automated playtest can deploy units.
+// Test hook: deploy unit i (used by the automated playtest).
 window.__deploy = (i) => handlePointer(buttons[i].x + 1, buttons[i].y + 1);
 
 let last = performance.now();
